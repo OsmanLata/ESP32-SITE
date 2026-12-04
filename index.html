@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 Pomodoro BLE</title>
+<style>
+  body{font-family:sans-serif;background:#121212;color:#eee;text-align:center;margin:0;padding:14px}
+  .card{max-width:370px;margin:auto;background:#1e1e1e;padding:18px;border-radius:14px}
+  h2{margin:0 0 8px;color:#4fc3f7}
+  h3{margin:12px 0 8px;color:#81c784;font-size:15px}
+  .time{font-size:48px;font-weight:bold;margin:8px 0}
+  .badge{display:inline-block;padding:4px 12px;border-radius:20px;background:#333;font-size:13px;margin:2px}
+  .stats{display:flex;justify-content:space-around;background:#262626;padding:10px;border-radius:10px;margin:12px 0}
+  .row{display:flex;gap:6px;justify-content:center;margin:8px 0;flex-wrap:wrap}
+  .prow{display:flex;gap:4px;margin:8px 0}
+  button{flex:1;padding:10px 6px;border:none;border-radius:8px;font-size:13px;font-weight:bold;cursor:pointer;background:#2979ff;color:#fff}
+  button.sec{background:#424242}
+  button.ok{background:#2e7d32}
+  button.danger{background:#c62828}
+  button.chip{padding:7px 2px;font-size:11px;background:#2e2e2e;color:#aaa;border:1px solid #444}
+  button.chip.done{background:#2e7d32;color:#fff;border-color:#66bb6a}
+  button.chip.act{border:2px solid #4fc3f7}
+  input[type=number]{width:52px;padding:6px;border-radius:6px;border:1px solid #444;background:#2a2a2a;color:#fff;text-align:center}
+  input[type=time]{width:92px;padding:5px;border-radius:6px;border:1px solid #444;background:#2a2a2a;color:#fff}
+  .cfg{margin-top:12px;padding-top:10px;border-top:1px solid #333;font-size:13px}
+  .pgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:left;font-size:12px;margin:8px 0}
+  .pgrid label{display:flex;justify-content:space-between;align-items:center;background:#262626;padding:5px 7px;border-radius:6px}
+  .hlist{max-height:160px;overflow-y:auto;text-align:left;font-size:12px;margin-top:6px}
+  .hrow{display:flex;justify-content:space-between;align-items:center;background:#262626;padding:5px 8px;border-radius:6px;margin:4px 0}
+  .hdots span{display:inline-block;width:16px;text-align:center;border-radius:4px;margin-left:2px;font-size:10px;padding:2px 0;background:#3a3a3a;color:#888}
+  .hdots span.ok{background:#2e7d32;color:#fff}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>ESP32 Pomodoro BLE</h2>
+  <div class="row">
+    <button id="connBtn" class="ok" onclick="connectBLE()">Connect ESP32</button>
+    <button id="discBtn" class="sec" onclick="disconnectBLE()" style="display:none">Disconnect</button>
+  </div>
+  <div>
+    <span id="bleStat" class="badge">Disconnected</span>
+    <span id="badge" class="badge">FOCUS - PAUSE</span>
+  </div>
+  <div id="timer" class="time">25:00</div>
+
+  <div class="stats">
+    <div><small>Pomodoros</small><div id="pCount" style="font-size:19px;font-weight:bold">0</div></div>
+    <div><small>Total Focus</small><div id="wTime" style="font-size:19px;font-weight:bold">0m</div></div>
+  </div>
+
+  <div class="row">
+    <button onclick="sendCmd('TOG')">Start / Stop</button>
+    <button class="sec" onclick="sendCmd('RST')">Reset</button>
+  </div>
+  <div class="row">
+    <button class="sec" onclick="sendCmd('ADJ:-1')">-1 Min</button>
+    <button class="sec" onclick="sendCmd('ADJ:1')">+1 Min</button>
+  </div>
+  <div class="row">
+    <button class="sec" onclick="sendCmd('MODE:focus')">Focus</button>
+    <button class="sec" onclick="sendCmd('MODE:break')">Break</button>
+    <button class="sec" onclick="sendCmd('MODE:clock')">Clock</button>
+    <button class="sec" onclick="sendCmd('MODE:stats')">Stats</button>
+    <button class="sec" onclick="sendCmd('MODE:sua14')">14. Sua</button>
+    <button class="sec" onclick="sendCmd('MODE:truck')">ETS</button>
+  </div>
+
+  <div class="cfg">
+    <h3>Prayer Times &amp; Daily Checklist</h3>
+    <div id="pStat" class="badge">Not connected</div>
+    <div class="prow">
+      <button class="chip" id="c0" onclick="sendCmd('TOGP:0')">SBH</button>
+      <button class="chip" id="c1" onclick="sendCmd('TOGP:1')">OGL</button>
+      <button class="chip" id="c2" onclick="sendCmd('TOGP:2')">IKN</button>
+      <button class="chip" id="c3" onclick="sendCmd('TOGP:3')">AKS</button>
+      <button class="chip" id="c4" onclick="sendCmd('TOGP:4')">YTS</button>
+    </div>
+    <div class="pgrid">
+      <label>Imsak <input id="p0" type="time"></label>
+      <label>Gunes <input id="p1" type="time"></label>
+      <label>Ogle  <input id="p2" type="time"></label>
+      <label>Ikindi<input id="p3" type="time"></label>
+      <label>Aksam <input id="p4" type="time"></label>
+      <label>Yatsi <input id="p5" type="time"></label>
+    </div>
+    <div class="row">
+      <button onclick="fetchDiyanetOnline()">Diyanet Online</button>
+      <button class="sec" onclick="autoCalcOffline()">Offline +2m</button>
+    </div>
+    <div class="row">
+      <button class="sec" onclick="savePrayers()">Save Prayers</button>
+      <button class="ok" onclick="sendCmd('PRAYED')">I Prayed</button>
+    </div>
+
+    <h3>Previous Days Prayer History</h3>
+    <div id="hList" class="hlist"><div style="color:#888;text-align:center">Connect to load history.</div></div>
+  </div>
+
+  <div class="cfg">
+    Focus(m): <input id="wIn" type="number" min="1" max="99" value="25">
+    Break(m): <input id="bIn" type="number" min="1" max="99" value="5">
+    <div class="row" style="margin-top:8px">
+      <button onclick="saveCfg()">Save Defaults</button>
+      <button class="danger" onclick="if(confirm('Clear work stats?'))sendCmd('CLR')">Clear Stats</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SVC_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX_UUID  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX_UUID  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+const pNames = ['SBH','OGL','IKN','AKS','YTS'];
+const pInit  = ['S','O','I','A','Y'];
+
+let bleDevice = null, rxChar = null, txChar = null;
+let loadedCfg = false, loadedPrayers = false;
+let writeChain = Promise.resolve();
+
+function sendCmd(str) {
+  if (!rxChar) return;
+  const data = new TextEncoder().encode(str);
+  writeChain = writeChain.then(() => rxChar.writeValue(data)).catch(e => console.error(e));
+}
+
+async function connectBLE() {
+  try {
+    bleStat.innerText = 'Scanning...';
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'ESP32-Pomodoro' }],
+      optionalServices: [SVC_UUID]
+    });
+    bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+    const server = await bleDevice.gatt.connect();
+    const svc    = await server.getPrimaryService(SVC_UUID);
+    txChar = await svc.getCharacteristic(TX_UUID);
+    rxChar = await svc.getCharacteristic(RX_UUID);
+
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged', onBleMessage);
+
+    bleStat.innerText = 'Connected';
+    bleStat.style.background = '#2e7d32';
+    connBtn.style.display = 'none';
+    discBtn.style.display = 'inline-block';
+    loadedCfg = false;
+    loadedPrayers = false;
+
+    // Auto-sync phone clock, then request live status and saved prayer history
+    sendCmd('SYNC:' + Math.floor(Date.now() / 1000));
+    sendCmd('STAT');
+    sendCmd('HIST');
+  } catch (err) {
+    bleStat.innerText = 'Canceled / Error';
+    bleStat.style.background = '#333';
+  }
+}
+
+function disconnectBLE() {
+  if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+}
+
+function onDisconnected() {
+  rxChar = null;
+  txChar = null;
+  bleStat.innerText = 'Disconnected';
+  bleStat.style.background = '#333';
+  connBtn.style.display = 'inline-block';
+  discBtn.style.display = 'none';
+}
+
+function onBleMessage(ev) {
+  const txt = new TextDecoder().decode(ev.target.value);
+  if (txt.startsWith('S:')) {
+    updateStatusUI(JSON.parse(txt.slice(2)));
+  } else if (txt.startsWith('H:')) {
+    updateHistoryUI(JSON.parse(txt.slice(2)));
+  }
+}
+
+function m2t(m) {
+  if (m < 0) return '';
+  const h = Math.floor(m / 60) % 24, mn = m % 60;
+  return String(h).padStart(2, '0') + ':' + String(mn).padStart(2, '0');
+}
+
+function t2m(s) {
+  if (!s || !s.includes(':')) return -1;
+  const a = s.split(':');
+  return parseInt(a[0]) * 60 + parseInt(a[1]);
+}
+
+function fmtDate(dk) {
+  const s = String(dk);
+  return s.length === 8 ? (s.slice(6, 8) + '.' + s.slice(4, 6) + '.' + s.slice(0, 4)) : s;
+}
+
+function updateStatusUI(d) {
+  badge.innerText = d.m + ' - ' + d.st;
+  timer.innerText = d.t;
+  pCount.innerText = d.p;
+  const h = Math.floor(d.w / 60), m = d.w % 60;
+  wTime.innerText = h > 0 ? (h + 'h ' + m + 'm') : (m + 'm');
+
+  pStat.innerText = d.pw
+    ? (d.pl + ' ALERT: ' + d.pr + 'm left')
+    : (d.ps ? (d.pl ? (d.pl + ': ' + d.pr + 'm left') : 'Prayers synced') : 'Tap Diyanet Online');
+
+  for (let i = 0; i < 5; i++) {
+    const el = document.getElementById('c' + i);
+    const done = (d.pm & (1 << i)) !== 0;
+    el.innerText = pNames[i] + (done ? ' \u2713' : '');
+    el.className = 'chip' + (done ? ' done' : '') + (d.pi === i ? ' act' : '');
+  }
+
+  if (!loadedCfg) {
+    wIn.value = d.wd;
+    bIn.value = d.bd;
+    loadedCfg = true;
+  }
+  if (!loadedPrayers) {
+    loadedPrayers = true;
+    if (d.ps) {
+      for (let i = 0; i < 6; i++) document.getElementById('p' + i).value = m2t(d.pa[i]);
+    } else {
+      fetchDiyanetOnline();
+    }
+  }
+}
+
+function updateHistoryUI(arr) {
+  if (!arr || arr.length === 0) {
+    hList.innerHTML = '<div style="color:#888;text-align:center">No previous days saved yet.</div>';
+    return;
+  }
+  let html = '';
+  arr.forEach(item => {
+    const dk = item[0], mask = item[1];
+    let cnt = 0, dots = '';
+    for (let i = 0; i < 5; i++) {
+      const ok = (mask & (1 << i)) !== 0;
+      if (ok) cnt++;
+      dots += '<span class="' + (ok ? 'ok' : '') + '">' + pInit[i] + '</span>';
+    }
+    html += '<div class="hrow"><span>' + fmtDate(dk) + ' (' + cnt + '/5)</span><span class="hdots">' + dots + '</span></div>';
+  });
+  hList.innerHTML = html;
+}
+
+async function fetchDiyanetOnline() {
+  try {
+    pStat.innerText = 'Fetching Diyanet...';
+    const res = await fetch('https://api.aladhan.com/v1/timingsByCity?city=Eskisehir&country=Turkey&method=13');
+    const j = await res.json();
+    const t = j.data.timings;
+    const keys = ['Fajr', 'Sunrise', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+    keys.forEach((k, i) => {
+      document.getElementById('p' + i).value = t[k].slice(0, 5);
+    });
+    savePrayers();
+  } catch (e) {
+    autoCalcOffline();
+  }
+}
+
+function calcSolar(lat, lon, tz) {
+  const d = new Date(), R = Math.PI / 180;
+  const jd = Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0)) / 86400000 + 2440587.5) - lon / 360;
+  const D = jd - 2451545.0;
+  const g = (357.529 + 0.98560028 * D) % 360, q = (280.459 + 0.98564736 * D) % 360;
+  const L = (q + 1.915 * Math.sin(g * R) + 0.020 * Math.sin(2 * g * R)) % 360;
+  const e = 23.439 - 0.00000036 * D;
+  let ra = Math.atan2(Math.cos(e * R) * Math.sin(L * R), Math.cos(L * R)) / R / 15;
+  if (ra < 0) ra += 24;
+  const decl = Math.asin(Math.sin(e * R) * Math.sin(L * R)) / R;
+  let eqt = q / 15 - ra; if (eqt > 12) eqt -= 24; if (eqt < -12) eqt += 24;
+  const noon = 12 + tz - lon / 15 - eqt;
+  const ha = a => {
+    const c = (Math.sin(a * R) - Math.sin(lat * R) * Math.sin(decl * R)) / (Math.cos(lat * R) * Math.cos(decl * R));
+    return Math.acos(Math.max(-1, Math.min(1, c))) / R / 15;
+  };
+  const asrA = Math.atan(1 / (1 + Math.tan(Math.abs(lat - decl) * R))) / R;
+  const h = [noon - ha(-18), noon - ha(-0.833), noon + 0.05, noon + ha(asrA), noon + ha(-0.833) + 0.08, noon + ha(-17)];
+  return h.map(v => (Math.round(((v % 24) + 24) % 24 * 60) + 2) % 1440);
+}
+
+function autoCalcOffline() {
+  const mins = calcSolar(39.7767, 30.5206, 3);
+  for (let i = 0; i < 6; i++) document.getElementById('p' + i).value = m2t(mins[i]);
+  savePrayers();
+}
+
+function savePrayers() {
+  const vals = [];
+  for (let i = 0; i < 6; i++) vals.push(t2m(document.getElementById('p' + i).value));
+  sendCmd('PRAY:' + vals.join(','));
+}
+
+function saveCfg() {
+  sendCmd('SET:' + wIn.value + ',' + bIn.value);
+}
+</script>
+</body>
+</html>
