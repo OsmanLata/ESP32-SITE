@@ -130,7 +130,7 @@ async function connectBLE() {
   try {
     bleStat.innerText = 'Scanning...';
     bleDevice = await navigator.bluetooth.requestDevice({
-      filters: [{ name: 'ESP32-Pomodoro' }],
+      filters: [{ services: [SVC_UUID] }],
       optionalServices: [SVC_UUID]
     });
     bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
