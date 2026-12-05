@@ -32,8 +32,6 @@
   .hdots span.ok{background:#2e7d32;color:#fff}
   .tgraph{display:flex;align-items:flex-end;gap:4px;height:90px;background:#262626;padding:10px 8px 6px;border-radius:8px;margin-top:6px}
   .tbar{flex:1;min-width:8px;border-radius:3px 3px 0 0;transition:height .2s}
-  .meter{height:8px;background:#262626;border-radius:4px;overflow:hidden;margin:6px 0}
-  .meterFill{height:100%;width:0%;background:#4fc3f7;transition:width .07s}
   .gpad{background:#262626;padding:12px;border-radius:12px;margin:12px 0;border:1px solid #4fc3f7}
   .gbtn{padding:18px 8px;font-size:16px;user-select:none;-webkit-user-select:none;touch-action:none}
   .gbtn:active{filter:brightness(1.3)}
@@ -72,7 +70,6 @@
     <button class="sec" onclick="setMode('stats')">Stats</button>
   </div>
   <div class="row">
-    <button class="sec" onclick="setMode('music')">Music</button>
     <button class="sec" onclick="setMode('sua14')">14. Sua</button>
     <button class="sec" onclick="openGame('truck')">ETS</button>
     <button class="sec" onclick="openGame('space')">Space</button>
@@ -92,22 +89,6 @@
     </div>
     <div class="row" id="brakeRow">
       <button class="gbtn danger" id="btnBrake" style="padding:12px">BRAKE</button>
-    </div>
-  </div>
-
-  <div class="cfg">
-    <h3>Music Player &amp; Live Wave</h3>
-    <div id="mTitle" class="badge">No track loaded</div>
-    <div class="meter"><div id="mMeter" class="meterFill"></div></div>
-    <input id="fileIn" type="file" accept="audio/*" multiple style="width:100%;margin:6px 0;font-size:12px">
-    <audio id="audioEl" style="display:none"></audio>
-    <div class="row">
-      <button class="sec" onclick="prevTrack()">Prev</button>
-      <button id="playBtn" onclick="togglePlay()">Play / Pause</button>
-      <button class="sec" onclick="nextTrack()">Next</button>
-    </div>
-    <div class="row">
-      <button id="micBtn" class="sec" onclick="toggleMicFollow()">Follow Speaker (Mic): OFF</button>
     </div>
   </div>
 
@@ -179,11 +160,6 @@ let bleDevice = null, rxChar = null, txChar = null;
 let loadedCfg = false, loadedPrayers = false;
 let writeChain = Promise.resolve();
 let gameMask = 0;
-
-let playlist = [], trackIdx = 0;
-let audioCtx = null, analyser = null, mediaSrc = null, micStream = null, micSrc = null;
-let micActive = false;
-const timeData = new Uint8Array(256);
 
 function sendCmd(str, fast = false) {
   if (!rxChar) return;
@@ -305,98 +281,7 @@ function onBleMessage(ev) {
   if (txt.startsWith('S:')) updateStatusUI(JSON.parse(txt.slice(2)));
   else if (txt.startsWith('H:')) updateHistoryUI(JSON.parse(txt.slice(2)));
   else if (txt.startsWith('T:')) updateTimingUI(JSON.parse(txt.slice(2)));
-  else if (txt === 'M:TOG') togglePlay();
-  else if (txt === 'M:NEXT') nextTrack();
-  else if (txt === 'M:PREV') prevTrack();
 }
-
-// -------- MUSIC PLAYER & LIVE AMPLITUDE --------
-function ensureAudioCtx() {
-  if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 256;
-  }
-  if (audioCtx.state === 'suspended') audioCtx.resume();
-}
-
-fileIn.addEventListener('change', e => {
-  playlist = Array.from(e.target.files);
-  trackIdx = 0;
-  if (playlist.length > 0) loadTrack(0, true);
-});
-
-audioEl.addEventListener('ended', () => nextTrack());
-
-function loadTrack(idx, autoPlay) {
-  if (!playlist.length) return;
-  trackIdx = (idx + playlist.length) % playlist.length;
-  const f = playlist[trackIdx];
-  audioEl.src = URL.createObjectURL(f);
-  mTitle.innerText = f.name.replace(/\.[^/.]+$/, '').slice(0, 26);
-
-  ensureAudioCtx();
-  if (!mediaSrc) {
-    mediaSrc = audioCtx.createMediaElementSource(audioEl);
-    mediaSrc.connect(analyser);
-    analyser.connect(audioCtx.destination);
-  }
-  if (autoPlay) audioEl.play();
-}
-
-function togglePlay() {
-  if (!playlist.length) return;
-  ensureAudioCtx();
-  if (audioEl.paused) audioEl.play();
-  else audioEl.pause();
-}
-
-function nextTrack() { if (playlist.length) loadTrack(trackIdx + 1, true); }
-function prevTrack() { if (playlist.length) loadTrack(trackIdx - 1, true); }
-
-async function toggleMicFollow() {
-  if (!micActive) {
-    try {
-      ensureAudioCtx();
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      micSrc = audioCtx.createMediaStreamSource(micStream);
-      micSrc.connect(analyser);
-      micActive = true;
-      micBtn.innerText = 'Follow Speaker (Mic): ON';
-      micBtn.className = 'ok';
-      if (!playlist.length) mTitle.innerText = 'Live Speaker Audio';
-    } catch (e) {
-      alert('Microphone permission denied.');
-    }
-  } else {
-    if (micStream) micStream.getTracks().forEach(t => t.stop());
-    if (micSrc) micSrc.disconnect();
-    micActive = false;
-    micBtn.innerText = 'Follow Speaker (Mic): OFF';
-    micBtn.className = 'sec';
-  }
-}
-
-setInterval(() => {
-  let playing = (!audioEl.paused && !audioEl.ended) || micActive;
-  let amp = 0;
-  if (playing && analyser) {
-    analyser.getByteTimeDomainData(timeData);
-    let sumSq = 0;
-    for (let i = 0; i < timeData.length; i++) {
-      let v = (timeData[i] - 128) / 128;
-      sumSq += v * v;
-    }
-    let rms = Math.sqrt(sumSq / timeData.length);
-    amp = Math.min(100, Math.round(rms * 320));
-    if (amp < 4) amp = 0;
-  }
-  mMeter.style.width = amp + '%';
-  if (rxChar && gamePad.style.display === 'none') {
-    const cleanTitle = mTitle.innerText.replace(/,/g, ' ').slice(0, 22);
-    sendCmd('MUS:' + (playing ? 1 : 0) + ',' + amp + ',' + cleanTitle, true);
-  }
-}, 75);
 
 // -------- STATUS, HISTORY & PRAYER TIMING --------
 function m2t(m) {
