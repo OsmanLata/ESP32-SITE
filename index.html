@@ -78,10 +78,6 @@
   <!-- GAME CONTROLLER PANEL (OPENS AUTOMATICALLY FOR ETS & SPACE) -->
   <div id="gamePad" class="gpad" style="display:none">
     <h3 id="gameTitle" style="margin-top:0;color:#4fc3f7">Game Controller</h3>
-    <div class="row">
-      <button class="ok" onclick="sendCmd('G:START')">Start / Retry</button>
-      <button class="danger" onclick="exitGame()">Exit Game</button>
-    </div>
     <div class="row" style="margin-top:10px">
       <button class="gbtn sec" id="btnLeft">&larr; LEFT</button>
       <button class="gbtn" id="btnAct">GAS / FIRE</button>
@@ -89,6 +85,10 @@
     </div>
     <div class="row" id="brakeRow">
       <button class="gbtn danger" id="btnBrake" style="padding:12px">BRAKE</button>
+    </div>
+    <div class="row" style="margin-top:22px;padding-top:12px;border-top:1px solid #444">
+      <button class="ok" style="padding:8px 6px;font-size:12px" onclick="sendCmd('G:START')">Start / Retry</button>
+      <button class="danger" style="padding:8px 6px;font-size:12px" onclick="exitGame()">Exit Game</button>
     </div>
   </div>
 
