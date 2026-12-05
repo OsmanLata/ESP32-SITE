@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>ESP32 Pomodoro BLE</title>
 <style>
   body{font-family:sans-serif;background:#121212;color:#eee;text-align:center;margin:0;padding:14px}
@@ -34,6 +34,9 @@
   .tbar{flex:1;min-width:8px;border-radius:3px 3px 0 0;transition:height .2s}
   .meter{height:8px;background:#262626;border-radius:4px;overflow:hidden;margin:6px 0}
   .meterFill{height:100%;width:0%;background:#4fc3f7;transition:width .07s}
+  .gpad{background:#262626;padding:12px;border-radius:12px;margin:12px 0;border:1px solid #4fc3f7}
+  .gbtn{padding:18px 8px;font-size:16px;user-select:none;-webkit-user-select:none;touch-action:none}
+  .gbtn:active{filter:brightness(1.3)}
 </style>
 </head>
 <body>
@@ -63,16 +66,33 @@
     <button class="sec" onclick="sendCmd('ADJ:1')">+1 Min</button>
   </div>
   <div class="row">
-    <button class="sec" onclick="sendCmd('MODE:focus')">Focus</button>
-    <button class="sec" onclick="sendCmd('MODE:break')">Break</button>
-    <button class="sec" onclick="sendCmd('MODE:clock')">Clock</button>
-    <button class="sec" onclick="sendCmd('MODE:stats')">Stats</button>
+    <button class="sec" onclick="setMode('focus')">Focus</button>
+    <button class="sec" onclick="setMode('break')">Break</button>
+    <button class="sec" onclick="setMode('clock')">Clock</button>
+    <button class="sec" onclick="setMode('stats')">Stats</button>
   </div>
   <div class="row">
-    <button class="sec" onclick="sendCmd('MODE:music')">Music</button>
-    <button class="sec" onclick="sendCmd('MODE:sua14')">14. Sua</button>
-    <button class="sec" onclick="sendCmd('MODE:truck')">ETS</button>
-    <button class="sec" onclick="sendCmd('MODE:space')">Space</button>
+    <button class="sec" onclick="setMode('music')">Music</button>
+    <button class="sec" onclick="setMode('sua14')">14. Sua</button>
+    <button class="sec" onclick="openGame('truck')">ETS</button>
+    <button class="sec" onclick="openGame('space')">Space</button>
+  </div>
+
+  <!-- GAME CONTROLLER PANEL (OPENS AUTOMATICALLY FOR ETS & SPACE) -->
+  <div id="gamePad" class="gpad" style="display:none">
+    <h3 id="gameTitle" style="margin-top:0;color:#4fc3f7">Game Controller</h3>
+    <div class="row">
+      <button class="ok" onclick="sendCmd('G:START')">Start / Retry</button>
+      <button class="danger" onclick="exitGame()">Exit Game</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="gbtn sec" id="btnLeft">&larr; LEFT</button>
+      <button class="gbtn" id="btnAct">GAS / FIRE</button>
+      <button class="gbtn sec" id="btnRight">RIGHT &rarr;</button>
+    </div>
+    <div class="row" id="brakeRow">
+      <button class="gbtn danger" id="btnBrake" style="padding:12px">BRAKE</button>
+    </div>
   </div>
 
   <div class="cfg">
@@ -101,21 +121,26 @@
       <button class="chip" id="c3" onclick="sendCmd('TOGP:3')">AKS</button>
       <button class="chip" id="c4" onclick="sendCmd('TOGP:4')">YTS</button>
     </div>
-    <div class="pgrid">
-      <label>Imsak <input id="p0" type="time"></label>
-      <label>Gunes <input id="p1" type="time"></label>
-      <label>Ogle  <input id="p2" type="time"></label>
-      <label>Ikindi<input id="p3" type="time"></label>
-      <label>Aksam <input id="p4" type="time"></label>
-      <label>Yatsi <input id="p5" type="time"></label>
-    </div>
     <div class="row">
-      <button onclick="fetchDiyanetOnline()">Diyanet Online</button>
-      <button class="sec" onclick="autoCalcOffline()">Offline +2m</button>
-    </div>
-    <div class="row">
-      <button class="sec" onclick="savePrayers()">Save Prayers</button>
       <button class="ok" onclick="sendCmd('PRAYED')">I Prayed</button>
+      <button class="sec" id="togglePrayBtn" onclick="togglePrayerEdit()">Edit Prayer Times &#9660;</button>
+    </div>
+
+    <!-- HIDDEN BY DEFAULT UNTIL CLICKED -->
+    <div id="prayerEditBox" style="display:none;margin-top:8px">
+      <div class="pgrid">
+        <label>Imsak <input id="p0" type="time"></label>
+        <label>Gunes <input id="p1" type="time"></label>
+        <label>Ogle  <input id="p2" type="time"></label>
+        <label>Ikindi<input id="p3" type="time"></label>
+        <label>Aksam <input id="p4" type="time"></label>
+        <label>Yatsi <input id="p5" type="time"></label>
+      </div>
+      <div class="row">
+        <button onclick="fetchDiyanetOnline()">Diyanet Online</button>
+        <button class="sec" onclick="autoCalcOffline()">Offline +2m</button>
+        <button class="ok" onclick="savePrayers()">Save</button>
+      </div>
     </div>
 
     <h3>Prayer Timing: Early vs. Last Minute</h3>
@@ -153,18 +178,82 @@ const pInit  = ['S','O','I','A','Y'];
 let bleDevice = null, rxChar = null, txChar = null;
 let loadedCfg = false, loadedPrayers = false;
 let writeChain = Promise.resolve();
+let gameMask = 0;
 
 let playlist = [], trackIdx = 0;
 let audioCtx = null, analyser = null, mediaSrc = null, micStream = null, micSrc = null;
 let micActive = false;
 const timeData = new Uint8Array(256);
 
-function sendCmd(str) {
+function sendCmd(str, fast = false) {
   if (!rxChar) return;
   const data = new TextEncoder().encode(str);
-  writeChain = writeChain.then(() => rxChar.writeValue(data)).catch(e => console.error(e));
+  writeChain = writeChain.then(() => {
+    if (fast && rxChar.writeValueWithoutResponse) {
+      return rxChar.writeValueWithoutResponse(data);
+    }
+    return rxChar.writeValue(data);
+  }).catch(e => console.error(e));
 }
 
+// -------- COLLAPSIBLE PRAYER TIMES --------
+function togglePrayerEdit() {
+  const box = document.getElementById('prayerEditBox');
+  const btn = document.getElementById('togglePrayBtn');
+  const open = (box.style.display === 'none');
+  box.style.display = open ? 'block' : 'none';
+  btn.innerHTML = open ? 'Hide Prayer Times &#9650;' : 'Edit Prayer Times &#9660;';
+}
+
+// -------- GAME CONTROLLER LOGIC --------
+function setMode(m) {
+  gameMask = 0;
+  gamePad.style.display = 'none';
+  sendCmd('MODE:' + m);
+}
+
+function openGame(g) {
+  gameMask = 0;
+  gamePad.style.display = 'block';
+  gameTitle.innerText = (g === 'truck') ? 'ETS Truck Controller' : 'Starship Controller';
+  btnAct.innerText = (g === 'truck') ? 'GAS' : 'FIRE';
+  brakeRow.style.display = (g === 'truck') ? 'flex' : 'none';
+  sendCmd('MODE:' + g);
+}
+
+function exitGame() {
+  gameMask = 0;
+  gamePad.style.display = 'none';
+  sendCmd('G:EXIT');
+}
+
+function bindHoldBtn(el, bit) {
+  const press = e => {
+    e.preventDefault();
+    if ((gameMask & bit) !== bit) {
+      gameMask |= bit;
+      sendCmd('G:' + gameMask, true);
+    }
+  };
+  const release = e => {
+    e.preventDefault();
+    if ((gameMask & bit) !== 0) {
+      gameMask &= ~bit;
+      sendCmd('G:' + gameMask, true);
+    }
+  };
+  el.addEventListener('pointerdown', press);
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointerleave', release);
+  el.addEventListener('pointercancel', release);
+}
+
+bindHoldBtn(btnLeft,  1); // K1
+bindHoldBtn(btnAct,   2); // K2
+bindHoldBtn(btnRight, 4); // K3
+bindHoldBtn(btnBrake, 5); // K1 + K3
+
+// -------- BLE CONNECTION --------
 async function connectBLE() {
   try {
     bleStat.innerText = 'Scanning...';
@@ -204,7 +293,7 @@ function disconnectBLE() {
 }
 
 function onDisconnected() {
-  rxChar = null; txChar = null;
+  rxChar = null; txChar = null; gameMask = 0;
   bleStat.innerText = 'Disconnected';
   bleStat.style.background = '#333';
   connBtn.style.display = 'inline-block';
@@ -221,6 +310,7 @@ function onBleMessage(ev) {
   else if (txt === 'M:PREV') prevTrack();
 }
 
+// -------- MUSIC PLAYER & LIVE AMPLITUDE --------
 function ensureAudioCtx() {
   if (!audioCtx) {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -302,12 +392,13 @@ setInterval(() => {
     if (amp < 4) amp = 0;
   }
   mMeter.style.width = amp + '%';
-  if (rxChar) {
+  if (rxChar && gamePad.style.display === 'none') {
     const cleanTitle = mTitle.innerText.replace(/,/g, ' ').slice(0, 22);
-    sendCmd('MUS:' + (playing ? 1 : 0) + ',' + amp + ',' + cleanTitle);
+    sendCmd('MUS:' + (playing ? 1 : 0) + ',' + amp + ',' + cleanTitle, true);
   }
 }, 75);
 
+// -------- STATUS, HISTORY & PRAYER TIMING --------
 function m2t(m) {
   if (m < 0) return '';
   const h = Math.floor(m / 60) % 24, mn = m % 60;
@@ -332,7 +423,7 @@ function updateStatusUI(d) {
 
   pStat.innerText = d.pw
     ? (d.pl + ' ALERT: ' + d.pr + 'm left')
-    : (d.ps ? (d.pl ? (d.pl + ': ' + d.pr + 'm left') : 'Prayers synced') : 'Tap Diyanet Online');
+    : (d.ps ? (d.pl ? (d.pl + ': ' + d.pr + 'm left') : 'Prayers synced') : 'Tap Edit -> Diyanet Online');
 
   for (let i = 0; i < 5; i++) {
     const el = document.getElementById('c' + i);
