@@ -6,7 +6,7 @@
 <title>ESP32 Pomodoro BLE</title>
 <style>
   body{font-family:sans-serif;background:#121212;color:#eee;text-align:center;margin:0;padding:14px}
-  .card{max-width:370px;margin:auto;background:#1e1e1e;padding:18px;border-radius:14px}
+  .card{max-width:380px;margin:auto;background:#1e1e1e;padding:18px;border-radius:14px}
   h2{margin:0 0 8px;color:#4fc3f7}
   h3{margin:12px 0 8px;color:#81c784;font-size:15px}
   .time{font-size:48px;font-weight:bold;margin:8px 0}
@@ -26,10 +26,14 @@
   .cfg{margin-top:12px;padding-top:10px;border-top:1px solid #333;font-size:13px}
   .pgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:left;font-size:12px;margin:8px 0}
   .pgrid label{display:flex;justify-content:space-between;align-items:center;background:#262626;padding:5px 7px;border-radius:6px}
-  .hlist{max-height:160px;overflow-y:auto;text-align:left;font-size:12px;margin-top:6px}
+  .hlist{max-height:140px;overflow-y:auto;text-align:left;font-size:12px;margin-top:6px}
   .hrow{display:flex;justify-content:space-between;align-items:center;background:#262626;padding:5px 8px;border-radius:6px;margin:4px 0}
   .hdots span{display:inline-block;width:16px;text-align:center;border-radius:4px;margin-left:2px;font-size:10px;padding:2px 0;background:#3a3a3a;color:#888}
   .hdots span.ok{background:#2e7d32;color:#fff}
+  .tgraph{display:flex;align-items:flex-end;gap:4px;height:90px;background:#262626;padding:10px 8px 6px;border-radius:8px;margin-top:6px}
+  .tbar{flex:1;min-width:8px;border-radius:3px 3px 0 0;transition:height .2s}
+  .meter{height:8px;background:#262626;border-radius:4px;overflow:hidden;margin:6px 0}
+  .meterFill{height:100%;width:0%;background:#4fc3f7;transition:width .1s}
 </style>
 </head>
 <body>
@@ -63,8 +67,28 @@
     <button class="sec" onclick="sendCmd('MODE:break')">Break</button>
     <button class="sec" onclick="sendCmd('MODE:clock')">Clock</button>
     <button class="sec" onclick="sendCmd('MODE:stats')">Stats</button>
+  </div>
+  <div class="row">
+    <button class="sec" onclick="sendCmd('MODE:music')">Music</button>
     <button class="sec" onclick="sendCmd('MODE:sua14')">14. Sua</button>
     <button class="sec" onclick="sendCmd('MODE:truck')">ETS</button>
+    <button class="sec" onclick="sendCmd('MODE:space')">Space</button>
+  </div>
+
+  <div class="cfg">
+    <h3>Music Player &amp; Live Wave</h3>
+    <div id="mTitle" class="badge">No track loaded</div>
+    <div class="meter"><div id="mMeter" class="meterFill"></div></div>
+    <input id="fileIn" type="file" accept="audio/*" multiple style="width:100%;margin:6px 0;font-size:12px">
+    <audio id="audioEl" style="display:none"></audio>
+    <div class="row">
+      <button class="sec" onclick="prevTrack()">Prev</button>
+      <button id="playBtn" onclick="togglePlay()">Play / Pause</button>
+      <button class="sec" onclick="nextTrack()">Next</button>
+    </div>
+    <div class="row">
+      <button id="micBtn" class="sec" onclick="toggleMicFollow()">Follow Speaker (Mic): OFF</button>
+    </div>
   </div>
 
   <div class="cfg">
@@ -94,6 +118,13 @@
       <button class="ok" onclick="sendCmd('PRAYED')">I Prayed</button>
     </div>
 
+    <h3>Prayer Timing: Early vs. Last Minute</h3>
+    <div id="tVerdict" style="font-size:12px;color:#aaa">No timing records yet.</div>
+    <div id="tGraph" class="tgraph"></div>
+    <div style="display:flex;justify-content:space-between;font-size:10px;color:#888;margin-top:2px">
+      <span>Short/Green = Early</span><span>Tall/Red = Last Minute</span>
+    </div>
+
     <h3>Previous Days Prayer History</h3>
     <div id="hList" class="hlist"><div style="color:#888;text-align:center">Connect to load history.</div></div>
   </div>
@@ -119,6 +150,12 @@ const pInit  = ['S','O','I','A','Y'];
 let bleDevice = null, rxChar = null, txChar = null;
 let loadedCfg = false, loadedPrayers = false;
 let writeChain = Promise.resolve();
+
+// Music & Web Audio Analyser
+let playlist = [], trackIdx = 0;
+let audioCtx = null, analyser = null, mediaSrc = null, micStream = null, micSrc = null;
+let micActive = false;
+const timeData = new Uint8Array(256);
 
 function sendCmd(str) {
   if (!rxChar) return;
@@ -150,10 +187,10 @@ async function connectBLE() {
     loadedCfg = false;
     loadedPrayers = false;
 
-    // Auto-sync phone clock, then request live status and saved prayer history
     sendCmd('SYNC:' + Math.floor(Date.now() / 1000));
     sendCmd('STAT');
     sendCmd('HIST');
+    sendCmd('TIME');
   } catch (err) {
     bleStat.innerText = 'Canceled / Error';
     bleStat.style.background = '#333';
@@ -165,8 +202,7 @@ function disconnectBLE() {
 }
 
 function onDisconnected() {
-  rxChar = null;
-  txChar = null;
+  rxChar = null; txChar = null;
   bleStat.innerText = 'Disconnected';
   bleStat.style.background = '#333';
   connBtn.style.display = 'inline-block';
@@ -175,32 +211,120 @@ function onDisconnected() {
 
 function onBleMessage(ev) {
   const txt = new TextDecoder().decode(ev.target.value);
-  if (txt.startsWith('S:')) {
-    updateStatusUI(JSON.parse(txt.slice(2)));
-  } else if (txt.startsWith('H:')) {
-    updateHistoryUI(JSON.parse(txt.slice(2)));
+  if (txt.startsWith('S:')) updateStatusUI(JSON.parse(txt.slice(2)));
+  else if (txt.startsWith('H:')) updateHistoryUI(JSON.parse(txt.slice(2)));
+  else if (txt.startsWith('T:')) updateTimingUI(JSON.parse(txt.slice(2)));
+  else if (txt === 'M:TOG') togglePlay();
+  else if (txt === 'M:NEXT') nextTrack();
+  else if (txt === 'M:PREV') prevTrack();
+}
+
+// -------- MUSIC PLAYER & LIVE AMPLITUDE ANALYSER --------
+function ensureAudioCtx() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+fileIn.addEventListener('change', e => {
+  playlist = Array.from(e.target.files);
+  trackIdx = 0;
+  if (playlist.length > 0) loadTrack(0, true);
+});
+
+audioEl.addEventListener('ended', () => nextTrack());
+
+function loadTrack(idx, autoPlay) {
+  if (!playlist.length) return;
+  trackIdx = (idx + playlist.length) % playlist.length;
+  const f = playlist[trackIdx];
+  audioEl.src = URL.createObjectURL(f);
+  mTitle.innerText = f.name.replace(/\.[^/.]+$/, '').slice(0, 26);
+
+  ensureAudioCtx();
+  if (!mediaSrc) {
+    mediaSrc = audioCtx.createMediaElementSource(audioEl);
+    mediaSrc.connect(analyser);
+    analyser.connect(audioCtx.destination);
+  }
+  if (autoPlay) audioEl.play();
+}
+
+function togglePlay() {
+  if (!playlist.length) return;
+  ensureAudioCtx();
+  if (audioEl.paused) audioEl.play();
+  else audioEl.pause();
+}
+
+function nextTrack() { if (playlist.length) loadTrack(trackIdx + 1, true); }
+function prevTrack() { if (playlist.length) loadTrack(trackIdx - 1, true); }
+
+async function toggleMicFollow() {
+  if (!micActive) {
+    try {
+      ensureAudioCtx();
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micSrc = audioCtx.createMediaStreamSource(micStream);
+      micSrc.connect(analyser);
+      micActive = true;
+      micBtn.innerText = 'Follow Speaker (Mic): ON';
+      micBtn.className = 'ok';
+      if (!playlist.length) mTitle.innerText = 'Live Speaker Audio';
+    } catch (e) {
+      alert('Microphone permission denied.');
+    }
+  } else {
+    if (micStream) micStream.getTracks().forEach(t => t.stop());
+    if (micSrc) micSrc.disconnect();
+    micActive = false;
+    micBtn.innerText = 'Follow Speaker (Mic): OFF';
+    micBtn.className = 'sec';
   }
 }
 
+setInterval(() => {
+  let playing = (!audioEl.paused && !audioEl.ended) || micActive;
+  let amp = 0;
+  if (playing && analyser) {
+    analyser.getByteTimeDomainData(timeData);
+    let sumSq = 0;
+    for (let i = 0; i < timeData.length; i++) {
+      let v = (timeData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    let rms = Math.sqrt(sumSq / timeData.length);
+    amp = Math.min(100, Math.round(rms * 320));
+    if (amp < 4) amp = 0; // Silence floor
+  }
+  mMeter.style.width = amp + '%';
+  if (rxChar) {
+    const cleanTitle = mTitle.innerText.replace(/,/g, ' ').slice(0, 22);
+    sendCmd('MUS:' + (playing ? 1 : 0) + ',' + amp + ',' + cleanTitle);
+  }
+}, 200);
+
+// -------- STATUS, HISTORY & PRAYER TIMING GRAPH --------
 function m2t(m) {
   if (m < 0) return '';
   const h = Math.floor(m / 60) % 24, mn = m % 60;
   return String(h).padStart(2, '0') + ':' + String(mn).padStart(2, '0');
 }
-
 function t2m(s) {
   if (!s || !s.includes(':')) return -1;
   const a = s.split(':');
   return parseInt(a[0]) * 60 + parseInt(a[1]);
 }
-
 function fmtDate(dk) {
   const s = String(dk);
   return s.length === 8 ? (s.slice(6, 8) + '.' + s.slice(4, 6) + '.' + s.slice(0, 4)) : s;
 }
 
 function updateStatusUI(d) {
-  badge.innerText = d.m + ' - ' + d.st;
+  badge.innerText = d.m + ' (' + (d.tm === 'F' ? 'Focus' : 'Break') + ': ' + d.st + ')';
   timer.innerText = d.t;
   pCount.innerText = d.p;
   const h = Math.floor(d.w / 60), m = d.w % 60;
@@ -216,20 +340,31 @@ function updateStatusUI(d) {
     el.innerText = pNames[i] + (done ? ' \u2713' : '');
     el.className = 'chip' + (done ? ' done' : '') + (d.pi === i ? ' act' : '');
   }
-
-  if (!loadedCfg) {
-    wIn.value = d.wd;
-    bIn.value = d.bd;
-    loadedCfg = true;
-  }
+  if (!loadedCfg) { wIn.value = d.wd; bIn.value = d.bd; loadedCfg = true; }
   if (!loadedPrayers) {
     loadedPrayers = true;
-    if (d.ps) {
-      for (let i = 0; i < 6; i++) document.getElementById('p' + i).value = m2t(d.pa[i]);
-    } else {
-      fetchDiyanetOnline();
-    }
+    if (d.ps) { for (let i = 0; i < 6; i++) document.getElementById('p' + i).value = m2t(d.pa[i]); }
+    else fetchDiyanetOnline();
   }
+}
+
+function updateTimingUI(arr) {
+  if (!arr || arr.length === 0) {
+    tVerdict.innerText = 'No timing records yet. Mark a prayer to start tracking.';
+    tGraph.innerHTML = '';
+    return;
+  }
+  const avg = Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+  const label = avg < 35 ? 'Praying early!' : (avg < 70 ? 'Balanced (mid-window)' : 'Tending toward last minute');
+  tVerdict.innerText = 'Average: ' + avg + '% into window — ' + label;
+
+  let html = '';
+  arr.forEach(pct => {
+    const col = pct < 35 ? '#4caf50' : (pct < 70 ? '#ffb300' : '#ef5350');
+    const h = Math.max(6, Math.round(pct * 0.85));
+    html += '<div class="tbar" title="' + pct + '%" style="height:' + h + '%;background:' + col + '"></div>';
+  });
+  tGraph.innerHTML = html;
 }
 
 function updateHistoryUI(arr) {
@@ -257,14 +392,11 @@ async function fetchDiyanetOnline() {
     const res = await fetch('https://api.aladhan.com/v1/timingsByCity?city=Eskisehir&country=Turkey&method=13');
     const j = await res.json();
     const t = j.data.timings;
-    const keys = ['Fajr', 'Sunrise', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
-    keys.forEach((k, i) => {
+    ['Fajr', 'Sunrise', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'].forEach((k, i) => {
       document.getElementById('p' + i).value = t[k].slice(0, 5);
     });
     savePrayers();
-  } catch (e) {
-    autoCalcOffline();
-  }
+  } catch (e) { autoCalcOffline(); }
 }
 
 function calcSolar(lat, lon, tz) {
@@ -293,16 +425,12 @@ function autoCalcOffline() {
   for (let i = 0; i < 6; i++) document.getElementById('p' + i).value = m2t(mins[i]);
   savePrayers();
 }
-
 function savePrayers() {
   const vals = [];
   for (let i = 0; i < 6; i++) vals.push(t2m(document.getElementById('p' + i).value));
   sendCmd('PRAY:' + vals.join(','));
 }
-
-function saveCfg() {
-  sendCmd('SET:' + wIn.value + ',' + bIn.value);
-}
+function saveCfg() { sendCmd('SET:' + wIn.value + ',' + bIn.value); }
 </script>
 </body>
 </html>
