@@ -33,7 +33,7 @@
   .tgraph{display:flex;align-items:flex-end;gap:4px;height:90px;background:#262626;padding:10px 8px 6px;border-radius:8px;margin-top:6px}
   .tbar{flex:1;min-width:8px;border-radius:3px 3px 0 0;transition:height .2s}
   .meter{height:8px;background:#262626;border-radius:4px;overflow:hidden;margin:6px 0}
-  .meterFill{height:100%;width:0%;background:#4fc3f7;transition:width .1s}
+  .meterFill{height:100%;width:0%;background:#4fc3f7;transition:width .07s}
 </style>
 </head>
 <body>
@@ -127,6 +127,9 @@
 
     <h3>Previous Days Prayer History</h3>
     <div id="hList" class="hlist"><div style="color:#888;text-align:center">Connect to load history.</div></div>
+    <div class="row" style="margin-top:8px">
+      <button class="danger" onclick="if(confirm('Reset ONLY prayer history & timing graph?'))sendCmd('CLR_PHIST')">Reset Prayer History</button>
+    </div>
   </div>
 
   <div class="cfg">
@@ -151,7 +154,6 @@ let bleDevice = null, rxChar = null, txChar = null;
 let loadedCfg = false, loadedPrayers = false;
 let writeChain = Promise.resolve();
 
-// Music & Web Audio Analyser
 let playlist = [], trackIdx = 0;
 let audioCtx = null, analyser = null, mediaSrc = null, micStream = null, micSrc = null;
 let micActive = false;
@@ -219,7 +221,6 @@ function onBleMessage(ev) {
   else if (txt === 'M:PREV') prevTrack();
 }
 
-// -------- MUSIC PLAYER & LIVE AMPLITUDE ANALYSER --------
 function ensureAudioCtx() {
   if (!audioCtx) {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -298,16 +299,15 @@ setInterval(() => {
     }
     let rms = Math.sqrt(sumSq / timeData.length);
     amp = Math.min(100, Math.round(rms * 320));
-    if (amp < 4) amp = 0; // Silence floor
+    if (amp < 4) amp = 0;
   }
   mMeter.style.width = amp + '%';
   if (rxChar) {
     const cleanTitle = mTitle.innerText.replace(/,/g, ' ').slice(0, 22);
     sendCmd('MUS:' + (playing ? 1 : 0) + ',' + amp + ',' + cleanTitle);
   }
-}, 200);
+}, 75);
 
-// -------- STATUS, HISTORY & PRAYER TIMING GRAPH --------
 function m2t(m) {
   if (m < 0) return '';
   const h = Math.floor(m / 60) % 24, mn = m % 60;
