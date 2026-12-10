@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>ESP32 Pomodoro BLE</title>
+<title>OsmanLata</title>
 <style>
   body{font-family:sans-serif;background:#121212;color:#eee;text-align:center;margin:0;padding:14px}
   .card{max-width:380px;margin:auto;background:#1e1e1e;padding:18px;border-radius:14px}
@@ -39,7 +39,7 @@
 </head>
 <body>
 <div class="card">
-  <h2>ESP32 Pomodoro BLE</h2>
+  <h2>OsmanLata</h2>
   <div class="row">
     <button id="connBtn" class="ok" onclick="connectBLE()">Connect ESP32</button>
     <button id="discBtn" class="sec" onclick="disconnectBLE()" style="display:none">Disconnect</button>
@@ -229,35 +229,42 @@ bindHoldBtn(btnAct,   2); // K2
 bindHoldBtn(btnRight, 4); // K3
 bindHoldBtn(btnBrake, 5); // K1 + K3
 
-// -------- BLE CONNECTION --------
+// -------- BLE CONNECTION & AUTO-RECONNECT --------
+async function attachDevice(dev) {
+  bleDevice = dev;
+  bleDevice.removeEventListener('gattserverdisconnected', onDisconnected);
+  bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+  const server = await bleDevice.gatt.connect();
+  const svc    = await server.getPrimaryService(SVC_UUID);
+  txChar = await svc.getCharacteristic(TX_UUID);
+  rxChar = await svc.getCharacteristic(RX_UUID);
+
+  await txChar.startNotifications();
+  txChar.removeEventListener('characteristicvaluechanged', onBleMessage);
+  txChar.addEventListener('characteristicvaluechanged', onBleMessage);
+
+  bleStat.innerText = 'Connected';
+  bleStat.style.background = '#2e7d32';
+  connBtn.style.display = 'none';
+  discBtn.style.display = 'inline-block';
+  loadedCfg = false;
+  loadedPrayers = false;
+
+  sendCmd('SYNC:' + Math.floor(Date.now() / 1000));
+  sendCmd('STAT');
+  sendCmd('HIST');
+  sendCmd('TIME');
+}
+
 async function connectBLE() {
   try {
     bleStat.innerText = 'Scanning...';
-    bleDevice = await navigator.bluetooth.requestDevice({
+    const dev = await navigator.bluetooth.requestDevice({
       filters: [{ services: [SVC_UUID] }],
       optionalServices: [SVC_UUID]
     });
-    bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
-
-    const server = await bleDevice.gatt.connect();
-    const svc    = await server.getPrimaryService(SVC_UUID);
-    txChar = await svc.getCharacteristic(TX_UUID);
-    rxChar = await svc.getCharacteristic(RX_UUID);
-
-    await txChar.startNotifications();
-    txChar.addEventListener('characteristicvaluechanged', onBleMessage);
-
-    bleStat.innerText = 'Connected';
-    bleStat.style.background = '#2e7d32';
-    connBtn.style.display = 'none';
-    discBtn.style.display = 'inline-block';
-    loadedCfg = false;
-    loadedPrayers = false;
-
-    sendCmd('SYNC:' + Math.floor(Date.now() / 1000));
-    sendCmd('STAT');
-    sendCmd('HIST');
-    sendCmd('TIME');
+    await attachDevice(dev);
   } catch (err) {
     bleStat.innerText = 'Canceled / Error';
     bleStat.style.background = '#333';
@@ -407,31 +414,32 @@ function savePrayers() {
   sendCmd('PRAY:' + vals.join(','));
 }
 function saveCfg() { sendCmd('SET:' + wIn.value + ',' + bIn.value); }
-  async function tryAutoReconnect() {
+
+async function tryAutoReconnect() {
   if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
   try {
     const devices = await navigator.bluetooth.getDevices();
     const esp = devices.find(d => d.name === 'ESP32-Pomodoro');
     if (!esp) return;
 
-    const abortController = new AbortController();
-    esp.addEventListener('advertisementreceived', async () => {
-      abortController.abort();
-      if (typeof connectToDevice === 'function') {
-        await connectToDevice(esp);
-      } else {
-        // Fallback if your connect function uses a global `device` variable
-        device = esp;
-        const server = await device.gatt.connect();
-        const service = await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9e');
-        txChar = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
-        rxChar = await service.getCharacteristic('6e400002-b5a3-f393-e0a9-e50e24dcca9e');
-        await txChar.startNotifications();
-      }
-    }, { once: true });
+    bleStat.innerText = 'Auto-connecting...';
 
-    await esp.watchAdvertisements({ signal: abortController.signal });
+    // Try direct GATT connect first; if needed, wait for an advertisement
+    try {
+      await attachDevice(esp);
+      return;
+    } catch (_) {}
+
+    if (esp.watchAdvertisements) {
+      const ac = new AbortController();
+      esp.addEventListener('advertisementreceived', async () => {
+        ac.abort();
+        try { await attachDevice(esp); } catch (e) { bleStat.innerText = 'Disconnected'; }
+      }, { once: true });
+      await esp.watchAdvertisements({ signal: ac.signal });
+    }
   } catch (e) {
+    bleStat.innerText = 'Disconnected';
     console.log('Auto-reconnect skipped:', e);
   }
 }
