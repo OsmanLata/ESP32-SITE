@@ -407,6 +407,36 @@ function savePrayers() {
   sendCmd('PRAY:' + vals.join(','));
 }
 function saveCfg() { sendCmd('SET:' + wIn.value + ',' + bIn.value); }
+  async function tryAutoReconnect() {
+  if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+  try {
+    const devices = await navigator.bluetooth.getDevices();
+    const esp = devices.find(d => d.name === 'ESP32-Pomodoro');
+    if (!esp) return;
+
+    const abortController = new AbortController();
+    esp.addEventListener('advertisementreceived', async () => {
+      abortController.abort();
+      if (typeof connectToDevice === 'function') {
+        await connectToDevice(esp);
+      } else {
+        // Fallback if your connect function uses a global `device` variable
+        device = esp;
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9e');
+        txChar = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
+        rxChar = await service.getCharacteristic('6e400002-b5a3-f393-e0a9-e50e24dcca9e');
+        await txChar.startNotifications();
+      }
+    }, { once: true });
+
+    await esp.watchAdvertisements({ signal: abortController.signal });
+  } catch (e) {
+    console.log('Auto-reconnect skipped:', e);
+  }
+}
+
+window.addEventListener('load', tryAutoReconnect);
 </script>
 </body>
 </html>
